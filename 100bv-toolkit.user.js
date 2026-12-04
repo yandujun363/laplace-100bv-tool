@@ -1,9 +1,9 @@
 // ==UserScript==
-// @name         100B VTubers 工具箱（礼物码 / 造卡 / 卡包透视）
-// @name:zh-CN   100B VTubers 工具箱（礼物码 / 造卡 / 卡包透视）
+// @name         100B VTubers 工具箱（礼物码 / 造卡 / 图鉴）
+// @name:zh-CN   100B VTubers 工具箱（礼物码 / 造卡 / 图鉴）
 // @namespace    https://laplace.live/100bv
-// @version      1.1.0
-// @description  在 laplace.live/100bv 页面右下角加一个面板：按 B 站 mid 生成真卡礼物码、按 id+月份生成假卡礼物码（含稀有度预览/随机档位）、用 B 站接口造真卡并写入图鉴、一键重置每日兑换次数、透视/放弃当前卡包。
+// @version      1.2.0
+// @description  在 laplace.live/100bv 页面右下角加一个面板：按 B 站 mid 生成真卡礼物码、按 id+月份生成假卡礼物码（含稀有度预览/随机档位）、用 B 站接口造真卡并写入图鉴、按图鉴删卡、一键重置每日兑换次数。
 // @author       -
 // @match        https://laplace.live/100bv*
 // @run-at       document-idle
@@ -380,7 +380,7 @@
   --panel: color-mix(in oklab, var(--bg) 96%, var(--accent));
   --rim: color-mix(in oklab, var(--fg) 18%, var(--bg));
   --soft: color-mix(in oklab, var(--fg) 7%, var(--bg));
-  font: 13px/1.5 ui-sans-serif, system-ui, -apple-system, "Segoe UI", "Noto Sans SC", sans-serif;
+  font: 13.5px/1.55 ui-sans-serif, system-ui, -apple-system, "Segoe UI", "Noto Sans SC", sans-serif;
   color: var(--fg);
   position: fixed; z-index: 2147483000;
 }
@@ -396,12 +396,12 @@
 .fab:hover{ transform: translateY(-2px); filter: brightness(1.06) }
 .fab svg{ width: 22px; height: 22px }
 .panel{
-  position: fixed; right: 18px; bottom: 78px; width: 336px; max-width: calc(100vw - 36px);
-  max-height: min(72vh, 640px); overflow: auto;
+  position: fixed; right: 18px; bottom: 78px; width: 452px; max-width: calc(100vw - 32px);
+  max-height: min(88vh, 960px); overflow: auto;
   background: var(--panel); color: var(--fg);
   border: 1px solid var(--rim); border-radius: 20px;
   box-shadow: 0 18px 48px rgba(0,0,0,.5);
-  padding: 14px 14px 12px;
+  padding: 16px 16px 14px;
   display: none;
 }
 .panel.open{ display: block }
@@ -443,6 +443,23 @@ button.primary:hover{ filter: brightness(1.05) }
 .out{ margin-top: 6px; display:none }
 .out.show{ display:block }
 .warn{ color:#ffc861 }
+.dex{
+  margin-top: 8px; max-height: 260px; overflow: auto;
+  border: 1px solid var(--rim); border-radius: 12px;
+  background: color-mix(in oklab, var(--bg) 90%, var(--fg));
+}
+.dexrow{
+  display: flex; align-items: center; gap: 8px;
+  padding: 6px 9px; border-bottom: 1px solid color-mix(in oklab, var(--rim) 60%, transparent);
+  font-size: 12.5px;
+}
+.dexrow:last-child{ border-bottom: 0 }
+.dexrow .t{ flex: 0 0 42px; font-weight: 650; opacity: .85 }
+.dexrow .n{ flex: 1 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap }
+.dexrow .k{ flex: 0 0 auto; opacity: .45; font-size: 11px; font-variant-numeric: tabular-nums }
+.dexrow button{ padding: 3px 8px; font-size: 11.5px; border-radius: 8px }
+.dexrow button.del{ color: #ff9fe0; border-color: color-mix(in oklab, #ff9fe0 38%, var(--rim)) }
+.dexempty{ padding: 10px; opacity: .5; font-size: 12px }
 `;
 
   const ICON_GIFT = `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M20 12v9H4v-9"/><path d="M2 7h20v5H2z"/><path d="M12 22V7"/><path d="M12 7H7.5a2.5 2.5 0 0 1 0-5C11 2 12 7 12 7z"/><path d="M12 7h4.5a2.5 2.5 0 0 0 0-5C13 2 12 7 12 7z"/></svg>`;
@@ -457,7 +474,7 @@ button.primary:hover{ filter: brightness(1.05) }
         <button class="fab" part="fab" title="100B 工具箱">${ICON_GIFT}</button>
         <div class="panel" role="dialog" aria-label="100B 工具箱">
           <div class="head">
-            <div class="title">100B 工具箱<small>礼物码 · 造卡 · 透视</small></div>
+            <div class="title">100B 工具箱<small>礼物码 · 造卡 · 图鉴</small></div>
             <button class="x" title="关闭">✕</button>
           </div>
 
@@ -534,17 +551,16 @@ button.primary:hover{ filter: brightness(1.05) }
           </div>
 
           <div class="sec">
-            <div class="lbl">当前卡包（透视 / 弃包重抽）</div>
-            <div class="stat"><span>pending</span><span id="stat-pend">—</span></div>
-            <div class="chips">
-              <button id="peek-pack">透视当前包</button>
-              <button id="drop-pack">放弃重抽</button>
+            <div class="lbl">图鉴删除（collection）</div>
+            <div class="row">
+              <input id="dex-q" placeholder="搜索 昵称 / uid / id / 稀有度" />
+              <button id="dex-refresh">刷新</button>
             </div>
-            <div class="pv" id="pend-list"></div>
+            <div class="stat"><span>图鉴</span><span id="dex-sum">—</span></div>
+            <div class="dex" id="dex-list"></div>
             <div class="hint">
-              卡片在翻牌/撕包前就写进 <code>pending.cards</code>；放弃只清 <code>pending</code>，
-              不动库存，所以同一包可以反复重抽。基础包可能在约 0.3 秒后自动进入撕包，
-              来不及放弃就 F5 刷新后再点一次。
+              只删 <code>collection</code> 里的卡，并同步从 <code>favorites</code> 移除；
+              不碰库存、pending 和其它字段。删除立即写档，游戏界面没刷新就 F5。
             </div>
           </div>
         </div>
@@ -556,7 +572,10 @@ button.primary:hover{ filter: brightness(1.05) }
     const fab = $('.fab');
     const panel = $('.panel');
 
-    const open = (v) => panel.classList.toggle('open', v);
+    const open = (v) => {
+      panel.classList.toggle('open', v);
+      if (v) renderDex();
+    };
     fab.addEventListener('click', () => open(!panel.classList.contains('open')));
     $('.x').addEventListener('click', () => open(false));
 
@@ -774,61 +793,114 @@ button.primary:hover{ filter: brightness(1.05) }
       if (e.key === 'Enter') buildRealCards(true);
     });
 
-    /* ---- 卡包透视 / 弃包重抽 ---- */
-    function renderPending() {
-      const el = $('#stat-pend');
-      const list = $('#pend-list');
+    /* ---- 图鉴删除 ---- */
+    function shortLabel(c) {
+      if (c.kind === 'real') return (c.name || 'uid ' + c.uid) + ' · uid ' + c.uid;
+      return '#' + c.id + ' · ' + c.month + ' 月';
+    }
+
+    // 只动 collection / favorites，其余字段原样保留
+    function deleteCards(keys) {
+      const cur = readSave();
+      if (!cur) throw new Error('还没有存档，先在游戏里开个包');
+      const drop = new Set(keys);
+      const col = Array.isArray(cur.collection) ? cur.collection : [];
+      const kept = col.filter((c) => !drop.has(cardKeyOf(c)));
+      if (kept.length === col.length) return 0;
+      const favs = (Array.isArray(cur.favorites) ? cur.favorites : []).filter((k) => !drop.has(k));
+      patchSave({ collection: kept, favorites: favs });
+      return col.length - kept.length;
+    }
+
+    function renderDex() {
+      const list = $('#dex-list');
+      const sum = $('#dex-sum');
       list.textContent = '';
       const save = readSave();
       if (!save) {
-        el.textContent = '无存档';
+        sum.textContent = '无存档';
         return;
       }
-      const p = save.pending;
-      if (!p || !Array.isArray(p.cards) || !p.cards.length) {
-        el.textContent = '无';
-        el.classList.remove('warn');
+      const all = (Array.isArray(save.collection) ? save.collection : [])
+        .map((c) => ({ c, key: cardKeyOf(c), tier: tierOfCard(c) }))
+        .sort(
+          (a, b) =>
+            TIER_ORDER.indexOf(b.tier) - TIER_ORDER.indexOf(a.tier) ||
+            shortLabel(a.c).localeCompare(shortLabel(b.c), 'zh-Hans-CN')
+        );
+      const q = $('#dex-q').value.trim().toLowerCase();
+      const rows = q
+        ? all.filter((r) =>
+            [r.key, r.tier, shortLabel(r.c), r.c.kind, String(r.c.uid ?? ''), String(r.c.id ?? '')]
+              .join(' ')
+              .toLowerCase()
+              .includes(q)
+          )
+        : all;
+      sum.textContent = `${all.length} 张` + (q ? ` · 匹配 ${rows.length}` : '');
+      if (!rows.length) {
+        const empty = document.createElement('div');
+        empty.className = 'dexempty';
+        empty.textContent = all.length ? '没有匹配的卡' : '图鉴还是空的';
+        list.appendChild(empty);
         return;
       }
-      const rows = p.cards.map((c) => ({ c, t: tierOfCard(c) }));
-      const best = rows.reduce(
-        (a, b) => (TIER_ORDER.indexOf(b.t) > TIER_ORDER.indexOf(a.t) ? b : a),
-        rows[0]
-      );
-      el.textContent = `${p.pack} · ${p.cards.length} 张 · 最高 ${best.t}`;
-      el.classList.toggle('warn', TIER_ORDER.indexOf(best.t) < TIER_ORDER.indexOf('SR'));
-      list.innerHTML = rows
-        .map(
-          ({ c, t }) =>
-            `${t}\t${c.kind === 'real' ? 'real ' + c.uid : c.id + ':' + c.month}` +
-            (c.kind === 'fake' ? '\t粉丝 ' + followers(c.id, c.month) : '')
-        )
-        .join('<br>');
+      const LIMIT = 300;
+      for (const r of rows.slice(0, LIMIT)) {
+        const row = document.createElement('div');
+        row.className = 'dexrow';
+        const t = document.createElement('span');
+        t.className = 't';
+        t.textContent = r.tier;
+        const n = document.createElement('span');
+        n.className = 'n';
+        n.textContent = shortLabel(r.c);
+        n.title = n.textContent;
+        const k = document.createElement('span');
+        k.className = 'k';
+        k.textContent = r.key;
+        const b = document.createElement('button');
+        b.className = 'del';
+        b.textContent = '删除';
+        b.dataset.key = r.key;
+        row.append(t, n, k, b);
+        list.appendChild(row);
+      }
+      if (rows.length > LIMIT) {
+        const more = document.createElement('div');
+        more.className = 'dexempty';
+        more.textContent = `还有 ${rows.length - LIMIT} 张，输入关键字继续筛`;
+        list.appendChild(more);
+      }
     }
-    $('#peek-pack').addEventListener('click', () => {
-      renderPending();
-      toast('已显示当前 pending 的卡面');
-    });
-    $('#drop-pack').addEventListener('click', () => {
+
+    $('#dex-q').addEventListener('input', renderDex);
+    $('#dex-refresh').addEventListener('click', renderDex);
+    $('#dex-list').addEventListener('click', (e) => {
+      const btn = e.target.closest('button.del');
+      if (!btn) return;
+      const key = btn.dataset.key;
+      const save = readSave();
+      const card = (Array.isArray(save?.collection) ? save.collection : []).find(
+        (c) => cardKeyOf(c) === key
+      );
+      const label = card ? shortLabel(card) : key;
+      if (!window.confirm(`删除「${label}」（${key}）？\n只从图鉴移除，不可撤销。`)) return;
       try {
-        const save = readSave();
-        if (!save || !save.pending) return toast('当前没有待开的包', true);
-        if (save.pending.opened) return toast('这包已经撕开，放弃会丢卡', true);
-        patchSave({ pending: null });
-        renderPending();
-        toast('已清掉 pending，回去再点一次就是新的一包');
-      } catch (e) {
-        toast(String(e.message || e), true);
+        const n = deleteCards([key]);
+        renderDex();
+        toast(n ? '已删除 1 张' : '没找到这张卡', !n);
+      } catch (err) {
+        toast(String(err.message || err), true);
       }
     });
 
     renderStat();
-    renderPending();
+    renderDex();
     // 页面每次开包/兑换都会改存档，顺手刷新一下状态栏
     setInterval(() => {
       if (panel.classList.contains('open')) {
         renderStat();
-        renderPending();
       }
     }, 2000);
 
