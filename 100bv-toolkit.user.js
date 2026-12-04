@@ -1,10 +1,16 @@
 // ==UserScript==
 // @name         100B VTubers 工具箱（礼物码 / 造卡 / 图鉴）
 // @name:zh-CN   100B VTubers 工具箱（礼物码 / 造卡 / 图鉴）
-// @namespace    https://laplace.live/100bv
-// @version      1.2.0
+// @namespace    https://github.com/yandujun363/laplace-100bv-tool
+// @version      1.2.1
 // @description  在 laplace.live/100bv 页面右下角加一个面板：按 B 站 mid 生成真卡礼物码、按 id+月份生成假卡礼物码（含稀有度预览/随机档位）、用 B 站接口造真卡并写入图鉴、按图鉴删卡、一键重置每日兑换次数。
 // @author       -
+// @homepageURL  https://github.com/yandujun363/laplace-100bv-tool
+// @homepage     https://github.com/yandujun363/laplace-100bv-tool
+// @supportURL   https://github.com/yandujun363/laplace-100bv-tool/issues
+// @source       https://github.com/yandujun363/laplace-100bv-tool
+// @updateURL    https://raw.githubusercontent.com/yandujun363/laplace-100bv-tool/main/100bv-toolkit.user.js
+// @downloadURL  https://raw.githubusercontent.com/yandujun363/laplace-100bv-tool/main/100bv-toolkit.user.js
 // @match        https://laplace.live/100bv*
 // @run-at       document-idle
 // @grant        GM_xmlhttpRequest
