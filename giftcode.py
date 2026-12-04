@@ -1,8 +1,10 @@
 #!/usr/bin/env python3
 """laplace.live /100bv 礼物码(V1) 与卡片确定性生成的参考实现。
 
-全部算法直接来自 bundles/chunk_0ufrwtv1andl6.js 的静态分析结果，
-函数名与压缩后变量名的对应关系写在 README.md 里。
+2026-12 版本（chunk 166e2itcmc_t-.js / 2s4jdc1nsotq6.js）静态分析结果：
+稀有度从 5 档扩到 9 档（N / UC / R / SR / SSR / UR / SP / SSP / SEC），
+排名区间改为由粉丝阈值反推（sj/sP），不再是写死的 lZ 表。
+SEC 是特殊卡（ハイルラプラス，uid 0xC691A00E00A17），只能真卡，不参与生成。
 
 用法:
     python3 giftcode.py decode V1._5jin2JfdgHvsIz2xTwdPA.1y8lmx2
@@ -174,9 +176,25 @@ def followers(card_id: int, month: int) -> int:
     return sW(sH(sQ(card_id)), sX(card_id)["rise"], month)
 
 
+# 粉丝 -> 稀有度阈值（前端 sd）；findLast(f >= 阈值)，SEC 由特殊 uid 强制
+TIER_THRESHOLDS = [
+    ("N", 0),
+    ("UC", 100),
+    ("R", 1_000),
+    ("SR", 10_000),
+    ("SSR", 100_000),
+    ("UR", 500_000),
+    ("SP", 1_000_000),
+    ("SSP", 2_000_000),
+]
+
+
 def tier_of(f: int) -> str:
-    return "UR" if f >= 10 ** 6 else "SSR" if f >= 10 ** 5 else \
-           "SR" if f >= 10 ** 4 else "R" if f >= 10 ** 3 else "N"
+    out = "N"
+    for name, th in TIER_THRESHOLDS:
+        if f >= th:
+            out = name
+    return out
 
 
 def profile(card_id: int, month: int) -> dict:
@@ -186,14 +204,35 @@ def profile(card_id: int, month: int) -> dict:
             "tier": tier_of(f), **x, "hue": int(360 * sV(card_id, 14))}
 
 
-# bundle 里每个稀有度在 1e11 排名空间中的区间 (lZ)
-LZ = {
-    "N":   (0x3B9ACA01, 10 ** 11),
-    "R":   (0x989681, 10 ** 9),
-    "SR":  (100001, 10 ** 7),
-    "SSR": (1001, 10 ** 5),
-    "UR":  (1, 1000),
-}
+def rank_for_fans(fans: float) -> int:
+    """sj(fans)：最小的排名 r，使 sH(r) > fans（粉丝随排名单调不增）。"""
+    lo, hi = 1, 10 ** 11 + 1
+    while lo < hi:
+        mid = (lo + hi) // 2
+        if sH(mid) <= fans:
+            hi = mid
+        else:
+            lo = mid + 1
+    return lo
+
+
+def rank_ranges():
+    """前端 sP/sN：每个稀有度在 1e11 排名空间里的 [first,last]。"""
+    names = [n for n, _ in TIER_THRESHOLDS] + ["SEC"]
+    th = dict(TIER_THRESHOLDS)
+    th["SEC"] = math.inf
+    out = {}
+    for i, name in enumerate(names):
+        nxt = th[names[i + 1]] if i + 1 < len(names) else math.inf
+        top = nxt - 1 if nxt != math.inf else math.inf
+        first = rank_for_fans(top)
+        last = rank_for_fans(th[name] - 1) - 1
+        out[name] = (first, last)
+    return out
+
+
+# 排名空间区间（由上面的阈值反推，等价于前端 sN）
+LZ = rank_ranges()
 
 
 def find(tier: str, n: int = 5):
@@ -201,6 +240,7 @@ def find(tier: str, n: int = 5):
     first, last = LZ[tier]
     out = []
     p = first
+    step = 1 if last - first < 2000 else max(1, (last - first) // (n * 4))
     while len(out) < n and p <= last:
         cid = id_from_rank(p)
         x = sX(cid)
@@ -208,7 +248,7 @@ def find(tier: str, n: int = 5):
             if followers(cid, month) and tier_of(followers(cid, month)) == tier:
                 out.append((cid, month, followers(cid, month)))
                 break
-        p += max(1, (last - first) // (n * 4))
+        p += step
     return out
 
 

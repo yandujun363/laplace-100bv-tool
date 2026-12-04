@@ -57,7 +57,8 @@ laplace.live /100bv —— 真卡（real card）礼物码生成器
     unavailable  "b" 模式要求 uid 能在当天 roster 里查到（本脚本不做这步）
     owned        已拥有 lz = "b<uid>"
     limit        同一 UTC 日第 4 次兑换（giftCount 上限 3）
-    ok           入图鉴，按 tier 给经验 lG = [1,2,4,8,16]
+    ok           入图鉴，按 tier 给经验 L.Y = [1,1,2,4,8,12,16,24,32]
+                 （9 档顺序 N,UC,R,SR,SSR,UR,SP,SSP,SEC，索引即档位）
 
     兑换全程在 update(save => ...) 里完成，没有任何 fetch，纯本地。
     日期用 Math.floor(Date.UTC(y,m,d)/864e5)，即 UTC 0 点重置。
@@ -74,14 +75,20 @@ laplace.live /100bv —— 真卡（real card）礼物码生成器
     videos      int >= 0
     group       string <=120  （空串 = 个人势）
     room        int >= 0
-    tier        "N" | "R" | "SR" | "SSR" | "UR"，且必须 === lj(followers)
+    tier        "N"|"UC"|"R"|"SR"|"SSR"|"UR"|"SP"|"SSP"|"SEC"
+                （前端会按 followers 重算，传入值只用于通过 schema）
 
-    lj(followers):
-        >= 1e6  -> UR
-        >= 1e5  -> SSR
-        >= 1e4  -> SR
-        >= 1e3  -> R
-        其它     -> N
+    2026-12 版本阈值（前端 sy -> sv）：
+        >= 2e6   -> SSP
+        >= 1e6   -> SP
+        >= 5e5   -> UR       （注意：UR 不再是 1e6 起）
+        >= 1e5   -> SSR
+        >= 1e4   -> SR
+        >= 1e3   -> R
+        >= 100   -> UC       （新档，取代原来 N 之上的一段）
+        其它      -> N
+        SEC 只能由特殊 uid 0xC691A00E00A17（ハイルラプラス）强制得到，
+        普通 uid 无论粉丝多少都不会是 SEC。
 
 五、名单（roster）字段（前端 zod: os / oi）
 --------------------------------------------------------------------
@@ -109,6 +116,7 @@ laplace.live /100bv —— 真卡（real card）礼物码生成器
       * group 累计出现 >= 20 次才会进入 market 的 agency 过滤池；
       * 名单接口是 https://workers.vrp.moe/laplace/vtuber-roster，
         前端 fetch 后 ou(os.parse(json).rows) 转成 byTier / byUid 索引；
+      * tier 由 followers 推出，唯独 uid 0xC691A00E00A17 会被强制成 SEC；
       * 名单只影响真卡（kind:"real"），假卡完全不依赖它。
 
 六、存档字段（前端 zod: oZ，localStorage key = "laplace:100bv:v1"）
@@ -122,6 +130,8 @@ laplace.live /100bv —— 真卡（real card）礼物码生成器
     chests            int >= 0
     packsOpened       int >= 0          影响"前两包"新手保底
     sound             bool
+    effects           "auto" | "full" | "lite"（新字段，默认 "auto"）
+    tilt              bool（新字段，默认 false）
     selected          当前选中的包 id（不合法则回退 "basic:1"）
     inventory         { 包id: 数量 }     值 clamp 到 1e6；key 必须是合法包 id
     pending           null | {pack, cards[1..10], index, opened}
@@ -130,7 +140,8 @@ laplace.live /100bv —— 真卡（real card）礼物码生成器
     parked            { 包id: 上面那个 pending 结构 }（每个都要自洽）
     collection        卡片数组（按 lz 去重；不合法项静默丢弃，不会打回默认档）
                       假卡要求 month <= careerLength(id)
-                      真卡要求 tier === lj(followers)
+                      真卡会被 transform 重算 tier = sy(uid, followers)，
+                      即声明的 tier 无关紧要，粉丝数才是唯一依据
     favorites         string[]（只保留图鉴里存在的 lz）
     pity              { rClosed, srClosed, urClosed: bool, urMisses: 0..499 }
     drama             { medium: 1..6, major: 1..12, target: 6..7 }
@@ -145,11 +156,13 @@ laplace.live /100bv —— 真卡（real card）礼物码生成器
     giftDay           天序号，-1 = 今天还没兑换过
     giftCount         0 .. 3            当天已兑换次数
 
+    假卡 nameVariant 上限 4109（=4096 + 角色名池长度 - 1），milestone <= 143。
+
     卡片身份 lz：
         真卡  "b<uid>"（例：b12345）
         假卡  "<id>:<month>"（例：3669682847:7）
 
-    包 id 语法：<kind>[/<arg>]:<size>，size ∈ {1,3,5,10}
+    包 id 语法未变：<kind>[/<arg>]:<size>，size ∈ {1,3,5,10}
         basic:1 / normal:3 / normal:5 / blue:3 / purple:1 / gold:1
         mega:10 / real:1 / goldReal:1
         agency/<团体名>:3、persona/<i>:3、content/<i>:3、era/<i>:3、

@@ -1,48 +1,73 @@
 // ==UserScript==
-// @name         100B VTubers 工具箱（礼物码生成 / 兑换次数重置）
-// @name:zh-CN   100B VTubers 工具箱（礼物码生成 / 兑换次数重置）
+// @name         100B VTubers 工具箱（礼物码 / 造卡 / 卡包透视）
+// @name:zh-CN   100B VTubers 工具箱（礼物码 / 造卡 / 卡包透视）
 // @namespace    https://laplace.live/100bv
-// @version      1.0.0
-// @description  在 laplace.live/100bv 页面右下角加一个面板：按 B 站 mid 生成真卡礼物码、按 id+月份生成假卡礼物码（含稀有度预览/随机 UR），一键重置每日兑换次数。纯本地，不联网。
+// @version      1.1.0
+// @description  在 laplace.live/100bv 页面右下角加一个面板：按 B 站 mid 生成真卡礼物码、按 id+月份生成假卡礼物码（含稀有度预览/随机档位）、用 B 站接口造真卡并写入图鉴、一键重置每日兑换次数、透视/放弃当前卡包。
 // @author       -
 // @match        https://laplace.live/100bv*
 // @run-at       document-idle
-// @grant        none
+// @grant        GM_xmlhttpRequest
+// @grant        unsafeWindow
+// @connect      api.bilibili.com
+// @connect      api.live.bilibili.com
 // @noframes
 // ==/UserScript==
 
 /*
  * 算法来源：对 https://laplace.live/100bv 前端 bundle 的静态分析
- *   chunk_0ufrwtv1andl6.js → oF / oD / lY / lL / lE / sV / sQ / sH / sW / sJ
+ *   2026-12 版：chunk_166e2itcmc_t-.js（存档/开包/礼物码） +
+ *               chunk_2s4jdc1nsotq6.js（卡片生成/稀有度/包池）
  *
- * 礼物码格式
+ * 礼物码格式（未变）
  *   V1.<base64url(XOR(payload))>.<FNV-1a32(payload) 的 base36>
  *   真卡 payload：b.<base36(uid)>              uid 就是 B 站 mid
  *   假卡 payload：f.<id>.<month>.<nameVariant>.<milestone>（都是 base36）
  *   XOR 掩码：第 i 个字符 ^ ((153 + 29*i) % 256)，自逆
  *
+ * 稀有度（2026-12 起从 5 档扩到 9 档）
+ *   N < UC < R < SR < SSR < UR < SP < SSP < SEC
+ *   阈值：100 / 1e3 / 1e4 / 1e5 / 5e5 / 1e6 / 2e6 粉丝；
+ *   SEC 只属于特殊 uid 0xC691A00E00A17（ハイルラプラス），不是粉丝档。
+ *
  * 存档
  *   localStorage["laplace:100bv:v1"]，兑换计数是 giftDay(UTC 天序号) / giftCount(0..3)。
- *   这里只做「把 giftDay 改成 -1、giftCount 改成 0」，其余字段原样写回，
- *   然后派发一个 StorageEvent 让页面的 store 重新读档（不刷新页面）。
+ *   写档一律「读当前档 → 合并要改的字段 → 整包写回 → 派发 StorageEvent」，
+ *   不做局部覆盖，避免 zod 校验失败把整档打回默认。
+ *
+ * 造卡（B 站接口，均无需 Cookie）
+ *   https://api.bilibili.com/x/web-interface/card?mid=        昵称/头像/粉丝/投稿数
+ *   https://api.live.bilibili.com/room/v1/Room/getRoomInfoOld   mid -> 直播间号
+ *   https://api.live.bilibili.com/xlive/app-room/v2/guardTab/topListNew
+ *                                                             大航海人数 info.num
+ *   企划（group）B 站拿不到：留空，或由面板里的输入框统一填写。
+ *   真卡只写 collection；tier 会被游戏按 followers 重算，所以填什么都以粉丝数为准。
  */
 (function () {
   'use strict';
 
   const SAVE_KEY = 'laplace:100bv:v1';
   const LEGACY_KEY = 'laplace:100bvtubers:v1';
+  // 油猴沙箱里 window 是代理，StorageEvent 要派发到页面自己的 window 才有人听
+  const PAGE = typeof unsafeWindow !== 'undefined' && unsafeWindow ? unsafeWindow : window;
 
   // 排名 <-> id 双射：sQ(id) = 1 + (id-1)*65537 mod 1e11，其模逆是 32810473473
   const SPACE = 100000000000n;
   const INV = 32810473473n;
 
-  // 各稀有度在 1e11 排名空间里的区间（对应 bundle 的 lZ）
+  // 各稀有度在 1e11 排名空间里的区间（对应 bundle 的 sN，由粉丝阈值反推）
+  //   阈值：N 0 / UC 100 / R 1e3 / SR 1e4 / SSR 1e5 / UR 5e5 / SP 1e6 / SSP 2e6
+  //   SEC 是特殊 uid 专属，不在生成区间里
+  const TIER_ORDER = ['N', 'UC', 'R', 'SR', 'SSR', 'UR', 'SP', 'SSP', 'SEC'];
   const LZ = {
-    N: [0x3b9aca01, 1e11],
-    R: [0x989681, 1e9],
+    N: [4612953354, 1e11],
+    UC: [1000000001, 4612953353],
+    R: [10000001, 1e9],
     SR: [100001, 1e7],
-    SSR: [1001, 1e5],
-    UR: [1, 1000],
+    SSR: [4001, 1e5],
+    UR: [1001, 4000],
+    SP: [70, 1000],
+    SSP: [1, 69],
   };
 
   /* ------------------------------------------------------------------ 编解码 */
@@ -158,16 +183,23 @@
 
   const followers = (id, month) => sW(sH(sQ(id)), sX(id).rise, month);
 
+  // 粉丝 -> 稀有度（对应 bundle 的 sv；SEC 另由特殊 uid 强制）
   const tierOf = (f) =>
-    f >= 1e6 ? 'UR' : f >= 1e5 ? 'SSR' : f >= 1e4 ? 'SR' : f >= 1e3 ? 'R' : 'N';
+    f >= 2e6 ? 'SSP' : f >= 1e6 ? 'SP' : f >= 5e5 ? 'UR' : f >= 1e5 ? 'SSR' :
+    f >= 1e4 ? 'SR' : f >= 1e3 ? 'R' : f >= 100 ? 'UC' : 'N';
 
   const idFromRank = (p) => Number(1n + (((BigInt(p) - 1n) * INV) % SPACE));
 
   // 在某个稀有度里随机挑一个 (id, month)：先随机排名→反查 id，再扫月份
+  //   SP/SSP 的排名区间很窄（931 / 69），直接逐点抽即可
   function findFake(tier) {
-    const [first, last] = LZ[tier];
+    const range = LZ[tier];
+    if (!range) return null;
+    const [first, last] = range;
+    if (last < first) return null;
+    const span = last - first + 1;
     for (let attempt = 0; attempt < 400; attempt++) {
-      const p = first + Math.floor(Math.random() * (last - first + 1));
+      const p = first + Math.floor(Math.random() * span);
       const id = idFromRank(p);
       const { career } = sX(id);
       const start = 1 + Math.floor(Math.random() * Math.max(1, career));
@@ -202,15 +234,140 @@
     if (!cur) throw new Error('还没有存档，先在游戏里开个包');
     const next = Object.assign({}, cur, patch);
     localStorage.setItem(SAVE_KEY, JSON.stringify(next));
-    try {
-      window.dispatchEvent(new StorageEvent('storage', { key: SAVE_KEY, newValue: JSON.stringify(next) }));
-    } catch {
-      /* 老浏览器兜底：调用方可以刷新 */
+    // 沙箱 window 与页面 window 都派发一次，兼容不同油猴实现的代理行为
+    const payload = JSON.stringify(next);
+    for (const target of [PAGE, window]) {
+      try {
+        target.dispatchEvent(new StorageEvent('storage', { key: SAVE_KEY, newValue: payload }));
+      } catch {
+        /* 老浏览器兜底：调用方可以刷新 */
+      }
     }
     return next;
   }
 
   const giftToday = (save) => (save && save.giftDay === todayIndex() ? save.giftCount || 0 : 0);
+
+  /* -------------------------------------------------- B 站接口造卡（GM 跨域） */
+
+  const gmXhr = typeof GM_xmlhttpRequest === 'function' ? GM_xmlhttpRequest : null;
+
+  // GM_xmlhttpRequest 自带跨域权限；没授权时给出明确报错
+  function httpJSON(url) {
+    if (!gmXhr) return Promise.reject(new Error('缺少 GM_xmlhttpRequest 权限，重装脚本试试'));
+    return new Promise((resolve, reject) => {
+      gmXhr({
+        method: 'GET',
+        url,
+        timeout: 20000,
+        headers: { Accept: 'application/json' },
+        onload: (res) => {
+          if (res.status < 200 || res.status >= 300) {
+            return reject(new Error('HTTP ' + res.status));
+          }
+          try {
+            resolve(JSON.parse(res.responseText));
+          } catch {
+            reject(new Error('响应不是 JSON'));
+          }
+        },
+        onerror: () => reject(new Error('网络错误')),
+        ontimeout: () => reject(new Error('请求超时')),
+      });
+    });
+  }
+
+  const toInt = (v) => {
+    const n = Number(v);
+    return Number.isFinite(n) && n > 0 ? Math.floor(n) : 0;
+  };
+
+  // 头像只能是 /bfs/(face|garb|baselabs|album)/... 形式，其余一律 noface
+  function facePathOf(url) {
+    const m = /\/(bfs\/(?:face|garb|baselabs|album)\/[\w./-]+)/.exec(String(url || ''));
+    return m ? '/' + m[1] : 'noface';
+  }
+
+  // mid -> 完整真卡。接口全部无需 Cookie：
+  //   card         昵称 / 头像 / 粉丝 / 投稿数
+  //   getRoomInfoOld mid -> 直播间号
+  //   topListNew   直播间的大航海人数 info.num
+  async function fetchRealCard(mid, group) {
+    const cardRes = await httpJSON('https://api.bilibili.com/x/web-interface/card?mid=' + mid);
+    if (!cardRes || cardRes.code !== 0 || !cardRes.data || !cardRes.data.card) {
+      throw new Error('名片接口 code=' + (cardRes && cardRes.code));
+    }
+    const d = cardRes.data;
+    const c = d.card;
+    const name = String(c.name || '').trim().slice(0, 100);
+    if (!name) throw new Error('拿不到昵称');
+
+    let room = 0;
+    try {
+      const ri = await httpJSON('https://api.live.bilibili.com/room/v1/Room/getRoomInfoOld?mid=' + mid);
+      if (ri && ri.code === 0 && ri.data) room = toInt(ri.data.roomid);
+    } catch {
+      /* 没有直播间就算了，room=0 合法 */
+    }
+
+    let guards = 0;
+    if (room) {
+      try {
+        const g = await httpJSON(
+          'https://api.live.bilibili.com/xlive/app-room/v2/guardTab/topListNew' +
+            '?ruid=' + mid + '&roomid=' + room + '&page=1&page_size=10'
+        );
+        if (g && g.code === 0 && g.data && g.data.info) guards = toInt(g.data.info.num);
+      } catch {
+        /* 大航海接口失败按 0 处理 */
+      }
+    }
+
+    const followers = toInt(d.follower != null ? d.follower : c.fans);
+    return {
+      kind: 'real',
+      uid: mid,
+      name,
+      face: facePathOf(c.face),
+      followers,
+      guards,
+      videos: toInt(d.archive_count),
+      group: String(group || '').trim().slice(0, 120),
+      room,
+      tier: tierOf(followers),
+    };
+  }
+
+  const cardKeyOf = (c) => (c.kind === 'real' ? 'b' + c.uid : c.id + ':' + c.month);
+
+  // 只往 collection 追加，已存在的按 lz 跳过；其余字段原样写回
+  function appendCards(cards) {
+    const cur = readSave();
+    if (!cur) throw new Error('还没有存档，先在游戏里开个包');
+    const col = Array.isArray(cur.collection) ? cur.collection.slice() : [];
+    const have = new Set(col.map(cardKeyOf));
+    const added = [];
+    let skipped = 0;
+    for (const c of cards) {
+      const k = cardKeyOf(c);
+      if (have.has(k)) {
+        skipped++;
+        continue;
+      }
+      have.add(k);
+      col.push(c);
+      added.push(c);
+    }
+    if (added.length) patchSave({ collection: col });
+    return { added: added.length, skipped, total: col.length };
+  }
+
+  // SEC 只属于这张特殊卡，普通真卡按粉丝数算
+  const SEC_UID = 0xC691A00E00A17;
+  const tierOfCard = (c) =>
+    c.kind === 'real'
+      ? (c.uid === SEC_UID ? 'SEC' : tierOf(c.followers))
+      : tierOf(followers(c.id, c.month));
 
   /* ---------------------------------------------------------------------- UI */
 
@@ -300,7 +457,7 @@ button.primary:hover{ filter: brightness(1.05) }
         <button class="fab" part="fab" title="100B 工具箱">${ICON_GIFT}</button>
         <div class="panel" role="dialog" aria-label="100B 工具箱">
           <div class="head">
-            <div class="title">100B 工具箱<small>礼物码 · 兑换重置</small></div>
+            <div class="title">100B 工具箱<small>礼物码 · 造卡 · 透视</small></div>
             <button class="x" title="关闭">✕</button>
           </div>
 
@@ -338,10 +495,14 @@ button.primary:hover{ filter: brightness(1.05) }
               <button id="fill-id">用预览填回</button>
             </div>
             <div class="chips">
+              <button class="chip" data-tier="SSP">随机 SSP</button>
+              <button class="chip" data-tier="SP">随机 SP</button>
               <button class="chip" data-tier="UR">随机 UR</button>
               <button class="chip" data-tier="SSR">随机 SSR</button>
               <button class="chip" data-tier="SR">随机 SR</button>
               <button class="chip" data-tier="R">随机 R</button>
+              <button class="chip" data-tier="UC">随机 UC</button>
+              <button class="chip" data-tier="N">随机 N</button>
             </div>
             <div class="pv" id="pv"></div>
             <div class="out" id="out-fake">
@@ -349,6 +510,42 @@ button.primary:hover{ filter: brightness(1.05) }
               <div class="row"><button id="copy-fake">复制</button></div>
             </div>
             <div class="hint">稀有度由 id 的粉丝曲线决定；月份必须在生涯月数内，否则这张卡会被存档校验丢掉。</div>
+          </div>
+
+          <div class="sec">
+            <div class="lbl">从 B 站造真卡（写入图鉴）</div>
+            <div class="row">
+              <input id="mk-mid" inputmode="numeric" placeholder="mid，可逗号分隔" />
+              <button id="mk-build" class="primary">查询并写入</button>
+            </div>
+            <div class="row">
+              <input id="mk-group" placeholder="企划 / 团体（可空，B 站拿不到）" />
+              <button id="mk-preview">只查询</button>
+            </div>
+            <div class="pv" id="mk-pv"></div>
+            <div class="out" id="mk-out">
+              <textarea id="mk-log" readonly spellcheck="false"></textarea>
+            </div>
+            <div class="hint">
+              走 <code>/x/web-interface/card</code>（昵称/头像/粉丝/投稿数）+
+              <code>getRoomInfoOld</code>（直播间）+ <code>guardTab/topListNew</code>（大航海），
+              全部不需要 Cookie。写入只追加 collection，已拥有的按 <code>b&lt;uid&gt;</code> 跳过。
+            </div>
+          </div>
+
+          <div class="sec">
+            <div class="lbl">当前卡包（透视 / 弃包重抽）</div>
+            <div class="stat"><span>pending</span><span id="stat-pend">—</span></div>
+            <div class="chips">
+              <button id="peek-pack">透视当前包</button>
+              <button id="drop-pack">放弃重抽</button>
+            </div>
+            <div class="pv" id="pend-list"></div>
+            <div class="hint">
+              卡片在翻牌/撕包前就写进 <code>pending.cards</code>；放弃只清 <code>pending</code>，
+              不动库存，所以同一包可以反复重抽。基础包可能在约 0.3 秒后自动进入撕包，
+              来不及放弃就 F5 刷新后再点一次。
+            </div>
           </div>
         </div>
       </div>`;
@@ -492,7 +689,7 @@ button.primary:hover{ filter: brightness(1.05) }
         if (!p) throw new Error('id / 月份 不合法');
         const nv = Number($('#fvariant').value) || 0;
         const ms = Number($('#fmilestone').value) || 0;
-        if (nv < 0 || nv > 4096 + 64) throw new Error('变体建议 0..4160');
+        if (nv < 0 || nv > 4096 + 13) throw new Error('变体 0..4109（4096 + 名字池 14 - 1）');
         if (ms < 0 || ms > 143) throw new Error('目标 0..143');
         const code = codeForFake(p.id, p.month, nv, ms);
         const back = decodeCode(code);
@@ -526,10 +723,113 @@ button.primary:hover{ filter: brightness(1.05) }
       });
     });
 
+    /* ---- B 站造真卡 ---- */
+    async function buildRealCards(write) {
+      let uids;
+      try {
+        uids = parseUidList($('#mk-mid').value);
+      } catch (e) {
+        return toast(String(e.message || e), true);
+      }
+      const group = $('#mk-group').value.trim();
+      const log = $('#mk-log');
+      log.value = '';
+      $('#mk-out').classList.add('show');
+      $('#mk-mid').value = uids.join(', ');
+
+      const cards = [];
+      let fail = 0;
+      for (const uid of uids) {
+        log.value += `查询 ${uid} …\n`;
+        try {
+          const card = await fetchRealCard(uid, group);
+          cards.push(card);
+          log.value +=
+            `${card.name}\t${uid}\t${card.tier}\t粉丝 ${card.followers}` +
+            `\t大航海 ${card.guards}\t投稿 ${card.videos}\t房间 ${card.room}\n`;
+        } catch (e) {
+          fail++;
+          log.value += `${uid}\t失败：${e.message || e}\n`;
+        }
+      }
+      const tierCount = {};
+      for (const c of cards) tierCount[c.tier] = (tierCount[c.tier] || 0) + 1;
+      $('#mk-pv').textContent =
+        `查询成功 ${cards.length} · 失败 ${fail}` +
+        (cards.length ? ' · ' + Object.entries(tierCount).map(([k, v]) => `${k}×${v}`).join(' ') : '');
+
+      if (!write) return;
+      if (!cards.length) return toast('没有可写入的卡', true);
+      try {
+        const r = appendCards(cards);
+        log.value += `\n写入完成：新增 ${r.added}，已存在 ${r.skipped}，图鉴共 ${r.total}\n`;
+        toast(`已写入 ${r.added} 张真卡`);
+      } catch (e) {
+        toast(String(e.message || e), true);
+      }
+    }
+    $('#mk-build').addEventListener('click', () => buildRealCards(true));
+    $('#mk-preview').addEventListener('click', () => buildRealCards(false));
+    $('#mk-mid').addEventListener('keydown', (e) => {
+      if (e.key === 'Enter') buildRealCards(true);
+    });
+
+    /* ---- 卡包透视 / 弃包重抽 ---- */
+    function renderPending() {
+      const el = $('#stat-pend');
+      const list = $('#pend-list');
+      list.textContent = '';
+      const save = readSave();
+      if (!save) {
+        el.textContent = '无存档';
+        return;
+      }
+      const p = save.pending;
+      if (!p || !Array.isArray(p.cards) || !p.cards.length) {
+        el.textContent = '无';
+        el.classList.remove('warn');
+        return;
+      }
+      const rows = p.cards.map((c) => ({ c, t: tierOfCard(c) }));
+      const best = rows.reduce(
+        (a, b) => (TIER_ORDER.indexOf(b.t) > TIER_ORDER.indexOf(a.t) ? b : a),
+        rows[0]
+      );
+      el.textContent = `${p.pack} · ${p.cards.length} 张 · 最高 ${best.t}`;
+      el.classList.toggle('warn', TIER_ORDER.indexOf(best.t) < TIER_ORDER.indexOf('SR'));
+      list.innerHTML = rows
+        .map(
+          ({ c, t }) =>
+            `${t}\t${c.kind === 'real' ? 'real ' + c.uid : c.id + ':' + c.month}` +
+            (c.kind === 'fake' ? '\t粉丝 ' + followers(c.id, c.month) : '')
+        )
+        .join('<br>');
+    }
+    $('#peek-pack').addEventListener('click', () => {
+      renderPending();
+      toast('已显示当前 pending 的卡面');
+    });
+    $('#drop-pack').addEventListener('click', () => {
+      try {
+        const save = readSave();
+        if (!save || !save.pending) return toast('当前没有待开的包', true);
+        if (save.pending.opened) return toast('这包已经撕开，放弃会丢卡', true);
+        patchSave({ pending: null });
+        renderPending();
+        toast('已清掉 pending，回去再点一次就是新的一包');
+      } catch (e) {
+        toast(String(e.message || e), true);
+      }
+    });
+
     renderStat();
+    renderPending();
     // 页面每次开包/兑换都会改存档，顺手刷新一下状态栏
     setInterval(() => {
-      if (panel.classList.contains('open')) renderStat();
+      if (panel.classList.contains('open')) {
+        renderStat();
+        renderPending();
+      }
     }, 2000);
 
     return { open };
